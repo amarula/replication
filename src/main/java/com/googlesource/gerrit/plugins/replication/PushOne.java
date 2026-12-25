@@ -580,12 +580,10 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
 
   private PushResult pushVia(Repository git, Transport tn)
       throws IOException, PermissionBackendException {
-    tn.applyConfig(config);
-    setUploadAndReceivePack(tn);
     CredentialsProvider credentialsProvider = credentialsFactory.create(config.getName());
-    tn.setCredentialsProvider(credentialsProvider);
+    configureTransport(tn, credentialsProvider);
 
-    List<RemoteRefUpdate> todo = generateUpdates(git, tn);
+    List<RemoteRefUpdate> todo = generateUpdates(git, tn, credentialsProvider);
     boolean replicateLfs = pool.isLfsReplicationEnabled();
     if (replicateLfs && pushAllRefs) {
       // Full replication ("push all") also backfills LFS objects for refs that are already
@@ -616,18 +614,61 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     }
 
     if (!replicateLfs || pushAllRefs) {
-      return pushInBatches(tn, todo);
+      return pushInBatches(git, tn, todo, credentialsProvider);
     }
     try (LfsPushContext ignored = LfsPushContext.open(lfsUploader, uri, credentialsProvider)) {
-      return pushInBatches(tn, todo);
+      return pushInBatches(git, tn, todo, credentialsProvider);
     }
   }
 
-  private PushResult pushInBatches(Transport tn, List<RemoteRefUpdate> todo)
+  private void configureTransport(Transport tn, CredentialsProvider credentialsProvider) {
+    tn.applyConfig(config);
+    setUploadAndReceivePack(tn);
+    tn.setCredentialsProvider(credentialsProvider);
+  }
+
+  private Transport openTransport(Repository git, CredentialsProvider credentialsProvider)
+      throws NotSupportedException, TransportException {
+    Transport tn = transportFactory.open(git, uri);
+    try {
+      configureTransport(tn, credentialsProvider);
+      return tn;
+    } catch (RuntimeException e) {
+      tn.close();
+      throw e;
+    }
+  }
+
+  private PushResult push(
+      Repository git,
+      Transport tn,
+      List<RemoteRefUpdate> updates,
+      CredentialsProvider credentialsProvider)
+      throws NotSupportedException, TransportException {
+    if (!useSeparateSshSession()) {
+      return tn.push(NullProgressMonitor.INSTANCE, updates);
+    }
+    // Some SSH servers, such as Bitbucket, allow only one channel per SSH connection.
+    // SshTransport reuses its session between fetch and push and across push batches, so use a
+    // fresh Transport for each SSH push operation.
+    try (Transport sshTransport = openTransport(git, credentialsProvider)) {
+      return sshTransport.push(NullProgressMonitor.INSTANCE, updates);
+    }
+  }
+
+  private boolean useSeparateSshSession() {
+    return pool.isSeparateSshSessionEnabled() && AdminApiFactory.isSSH(uri);
+  }
+
+  private PushResult pushInBatches(
+      Repository git,
+      Transport tn,
+      List<RemoteRefUpdate> todo,
+      CredentialsProvider credentialsProvider)
       throws NotSupportedException, TransportException {
     int batchSize = pool.getPushBatchSize();
     if (batchSize == 0 || todo.size() <= batchSize) {
-      return tn.push(NullProgressMonitor.INSTANCE, todo);
+      return push(git, tn, todo, credentialsProvider);
     }
 
     List<List<RemoteRefUpdate>> batches = Lists.partition(todo, batchSize);
@@ -639,7 +680,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
         batchProgress = " (batch " + completedBatch + "/" + batches.size() + ")";
         repLog.atInfo().log(
             "Pushing %d/%d batches for replication to %s", completedBatch, batches.size(), uri);
-        result.addResult(tn.push(NullProgressMonitor.INSTANCE, batch));
+        result.addResult(push(git, tn, batch, credentialsProvider));
 
         //  check if push should be no longer continued
         if (wasCanceled()) {
@@ -702,7 +743,8 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     return b ? "yes" : "no";
   }
 
-  private List<RemoteRefUpdate> generateUpdates(Repository git, Transport tn)
+  private List<RemoteRefUpdate> generateUpdates(
+      Repository git, Transport tn, CredentialsProvider credentialsProvider)
       throws IOException, PermissionBackendException {
     fullPushLfsUpdates = Collections.emptyList();
     Optional<ProjectState> projectState = projectCache.get(projectName);
@@ -743,7 +785,9 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     }
 
     List<RemoteRefUpdate> remoteUpdatesList =
-        pushAllRefs ? doPushAll(git, tn, local) : doPushDelta(git, local);
+        pushAllRefs
+            ? doPushAll(git, tn, local, credentialsProvider)
+            : doPushDelta(git, local);
 
     ReplicationPushFilter filterItem =
         replicationPushFilter == null ? null : replicationPushFilter.get();
@@ -756,12 +800,16 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     return remoteUpdatesList;
   }
 
-  private List<RemoteRefUpdate> doPushAll(Repository git, Transport tn, Map<String, Ref> local)
+  private List<RemoteRefUpdate> doPushAll(
+      Repository git,
+      Transport tn,
+      Map<String, Ref> local,
+      CredentialsProvider credentialsProvider)
       throws IOException {
     List<RemoteRefUpdate> cmds = new ArrayList<>();
     List<RemoteRefUpdate> lfsUpdates = new ArrayList<>();
     boolean noPerms = !pool.isReplicatePermissions();
-    Map<String, Ref> remote = listRemote(tn);
+    Map<String, Ref> remote = listRemote(git, tn, credentialsProvider);
     for (Ref src : local.values()) {
       if (!canPushRef(src.getName(), noPerms)) {
         repLog.atFine().log("Skipping push of ref %s", src.getName());
@@ -833,6 +881,19 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
         && !ref.startsWith(RefNames.REFS_CACHE_AUTOMERGE)
         && !(!pool.replicateNoteDbMetaRefs() && RefNames.isNoteDbMetaRef(ref))
         && !pool.isRefExcluded(ref);
+  }
+
+  private Map<String, Ref> listRemote(
+      Repository git, Transport tn, CredentialsProvider credentialsProvider)
+      throws NotSupportedException, TransportException {
+    if (useSeparateSshSession()) {
+      // Do not reuse the push Transport's SSH session for the fetch channel; servers that
+      // allow only one channel per connection reject the subsequent push channel.
+      try (Transport fetchTransport = openTransport(git, credentialsProvider)) {
+        return listRemote(fetchTransport);
+      }
+    }
+    return listRemote(tn);
   }
 
   private Map<String, Ref> listRemote(Transport tn)

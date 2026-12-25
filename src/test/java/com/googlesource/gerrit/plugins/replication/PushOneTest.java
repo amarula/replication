@@ -279,6 +279,77 @@ public class PushOneTest {
   }
 
   @Test
+  public void shouldUseSeparateSshTransportsForFetchAndPush() throws Exception {
+    urish = new URIish("ssh://git@foo.com/fooProject.git");
+    when(destinationMock.isSeparateSshSessionEnabled()).thenReturn(true);
+    Transport outerTransport = mock(Transport.class);
+    Transport fetchTransport = mock(Transport.class);
+    Transport pushTransport = mock(Transport.class);
+    when(transportFactoryMock.open(repositoryMock, urish))
+        .thenReturn(outerTransport, fetchTransport, pushTransport);
+    when(fetchTransport.openFetch()).thenReturn(fetchConnection);
+    when(pushTransport.push(any(), any())).thenReturn(new PushResult());
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of(PushOne.ALL_REFS));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    verify(fetchTransport).openFetch();
+    verify(fetchTransport, never()).push(any(), any());
+    verify(pushTransport).push(any(), any());
+    verify(pushTransport, never()).openFetch();
+    verify(outerTransport, never()).openFetch();
+    verify(outerTransport, never()).push(any(), any());
+    verify(fetchTransport).close();
+    verify(pushTransport).close();
+  }
+
+  @Test
+  public void shouldUseSeparateSshTransportForEachPushBatch() throws Exception {
+    urish = new URIish("ssh://git@foo.com/fooProject.git");
+    when(destinationMock.isSeparateSshSessionEnabled()).thenReturn(true);
+    localRefs.add(
+        new ObjectIdRef.Unpeeled(
+            NEW, "bar", ObjectId.fromString("0000000000000000000000000000000000000002")));
+    when(destinationMock.getPushBatchSize()).thenReturn(1);
+    Transport outerTransport = mock(Transport.class);
+    Transport firstPushTransport = mock(Transport.class);
+    Transport secondPushTransport = mock(Transport.class);
+    when(transportFactoryMock.open(repositoryMock, urish))
+        .thenReturn(outerTransport, firstPushTransport, secondPushTransport);
+    when(firstPushTransport.push(any(), any())).thenReturn(new PushResult());
+    when(secondPushTransport.push(any(), any())).thenReturn(new PushResult());
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of("foo", "bar"));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    verify(firstPushTransport).push(any(), any());
+    verify(secondPushTransport).push(any(), any());
+    verify(outerTransport, never()).push(any(), any());
+    verify(firstPushTransport).close();
+    verify(secondPushTransport).close();
+  }
+
+  @Test
+  public void shouldReuseSshTransportWhenSeparateSshSessionIsDisabled() throws Exception {
+    urish = new URIish("ssh://git@foo.com/fooProject.git");
+    when(transportFactoryMock.open(repositoryMock, urish)).thenReturn(transportMock);
+    when(transportMock.push(any(), any())).thenReturn(new PushResult());
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of(PushOne.ALL_REFS));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    verify(transportFactoryMock, times(1)).open(repositoryMock, urish);
+    verify(transportMock).openFetch();
+    verify(transportMock).push(any(), any());
+  }
+
+  @Test
   public void shouldBlockReplicationUsingPushFilter() throws InterruptedException, IOException {
     DynamicItem<ReplicationPushFilter> replicationPushFilter =
         DynamicItem.itemOf(

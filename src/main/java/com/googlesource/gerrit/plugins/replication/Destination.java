@@ -854,6 +854,10 @@ public class Destination {
     return config.replicateLfs();
   }
 
+  boolean isSeparateSshSessionEnabled() {
+    return config.separateSshSession();
+  }
+
   private boolean matches(URIish uri, Project.NameKey project) {
     for (URIish configUri : config.getRemoteConfig().getURIs()) {
       try {

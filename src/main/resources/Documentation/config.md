@@ -734,7 +734,8 @@ remote.NAME.replicateNoteDbMetaRefs
 remote.NAME.replicateLfs
 : Whether to replicate Git LFS objects referenced by pushed refs to this
   remote. When enabled, LFS objects are uploaded using the standard Git LFS
-  batch API before the Git refs are pushed.
+  batch API before the Git refs are pushed. This is independent of
+  `remote.NAME.separateSshSession`.
 
   The LFS endpoint is derived from the remote URL: for HTTP(S) URLs it is
   `<repository-url>/info/lfs`, and for SSH URLs it is discovered with the
@@ -745,6 +746,17 @@ remote.NAME.replicateLfs
   (`fs.directory` from `etc/lfs.config`, or the plugin's default
   `$GERRIT_SITE/data/lfs` directory). LFS objects stored in S3 are not
   replicated.
+
+  By default, false.
+
+remote.NAME.separateSshSession
+: If true, each SSH fetch and push operation to this remote opens a separate
+  SSH connection/session instead of reusing the transport session. Enable this
+  for SSH servers that allow only one channel per SSH connection (for example
+  Bitbucket), which otherwise reject a push after remote ref listing or a
+  subsequent push batch with "cannot open additional channels".
+
+  This option has no effect on non-SSH destinations.
 
   By default, false.
 

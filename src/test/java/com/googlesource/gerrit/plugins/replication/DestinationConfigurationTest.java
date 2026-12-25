@@ -237,4 +237,19 @@ public class DestinationConfigurationTest {
     // when / then
     assertThat(objectUnderTest.replicateLfs()).isTrue();
   }
+
+  @Test
+  public void shouldDefaultSeparateSshSessionToFalse() {
+    assertThat(objectUnderTest.separateSshSession()).isFalse();
+  }
+
+  @Test
+  public void shouldEnableSeparateSshSessionWhenConfigured() {
+    // given
+    when(cfgMock.getBoolean("remote", REMOTE, "separateSshSession", false)).thenReturn(true);
+    objectUnderTest = new DestinationConfiguration(remoteConfigMock, cfgMock);
+
+    // when / then
+    assertThat(objectUnderTest.separateSshSession()).isTrue();
+  }
 }
