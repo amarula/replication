@@ -53,6 +53,7 @@ public class AutoReloadSecureCredentialsFactoryDecorator implements CredentialsF
     }
   }
 
+  @SuppressWarnings("removal")
   private static CredentialsFactory newSecureCredentialsFactory(
       SitePaths site, SecureStore secureStore, ReplicationConfig config)
       throws ConfigInvalidException, IOException {

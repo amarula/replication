@@ -41,6 +41,7 @@ public class RemoteSsh implements AdminApi {
   }
 
   @Override
+  @SuppressWarnings("removal")
   public boolean createProject(Project.NameKey project, String head) {
     String quotedPath = QuotedString.BOURNE.quote(uri.getPath());
     String cmd = "mkdir -p " + quotedPath + " && cd " + quotedPath + " && " + git + " init --bare";

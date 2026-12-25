@@ -17,8 +17,10 @@ package com.googlesource.gerrit.plugins.replication;
 import com.google.inject.Inject;
 import com.google.inject.Provider;
 import com.googlesource.gerrit.plugins.replication.api.ReplicationConfig;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import org.eclipse.jgit.errors.TransportException;
 import org.eclipse.jgit.transport.RemoteSession;
 import org.eclipse.jgit.transport.SshSessionFactory;
@@ -41,22 +43,43 @@ public class SshHelper {
   }
 
   public int executeRemoteSsh(URIish uri, String cmd, OutputStream errStream) throws IOException {
+    return executeRemoteSsh(uri, cmd, errStream, errStream);
+  }
+
+  public int executeRemoteSsh(
+      URIish uri, String cmd, OutputStream outStream, OutputStream errStream) throws IOException {
     RemoteSession ssh = connect(uri);
-    Process proc = ssh.exec(cmd, commandTimeout);
-    proc.getOutputStream().close();
-    StreamCopyThread out = new StreamCopyThread(proc.getInputStream(), errStream);
-    StreamCopyThread err = new StreamCopyThread(proc.getErrorStream(), errStream);
-    out.start();
-    err.start();
     try {
-      proc.waitFor();
-      out.halt();
-      err.halt();
-    } catch (InterruptedException interrupted) {
-      // Don't wait, drop out immediately.
+      Process proc = ssh.exec(cmd, commandTimeout);
+      proc.getOutputStream().close();
+      StreamCopyThread out = new StreamCopyThread(proc.getInputStream(), outStream);
+      StreamCopyThread err = new StreamCopyThread(proc.getErrorStream(), errStream);
+      out.start();
+      err.start();
+      try {
+        proc.waitFor();
+        out.halt();
+        err.halt();
+      } catch (InterruptedException interrupted) {
+        // Don't wait, drop out immediately.
+      }
+      return proc.exitValue();
+    } finally {
+      ssh.disconnect();
     }
-    ssh.disconnect();
-    return proc.exitValue();
+  }
+
+  public String executeRemoteSshForStdout(URIish uri, String cmd) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    int exitCode = executeRemoteSsh(uri, cmd, out, err);
+    if (exitCode != 0) {
+      throw new IOException(
+          String.format(
+              "SSH command '%s' failed with exit code %d: %s",
+              cmd, exitCode, err.toString(StandardCharsets.UTF_8).trim()));
+    }
+    return out.toString(StandardCharsets.UTF_8);
   }
 
   public OutputStream newErrorBufferStream() {

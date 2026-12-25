@@ -731,6 +731,23 @@ remote.NAME.replicateNoteDbMetaRefs
 
   By default, true.
 
+remote.NAME.replicateLfs
+: Whether to replicate Git LFS objects referenced by pushed refs to this
+  remote. When enabled, LFS objects are uploaded using the standard Git LFS
+  batch API before the Git refs are pushed.
+
+  The LFS endpoint is derived from the remote URL: for HTTP(S) URLs it is
+  `<repository-url>/info/lfs`, and for SSH URLs it is discovered with the
+  standard `git-lfs-authenticate` command. The credentials configured for the
+  replication remote are reused for the LFS requests.
+
+  LFS objects are read from the file system storage of the Gerrit LFS plugin
+  (`fs.directory` from `etc/lfs.config`, or the plugin's default
+  `$GERRIT_SITE/data/lfs` directory). LFS objects stored in S3 are not
+  replicated.
+
+  By default, false.
+
 remote.NAME.excludedRefsPattern
 : Refs that match the regular expression provided using this config will not
   be replicated. Only Java regular expressions are supported. The expression

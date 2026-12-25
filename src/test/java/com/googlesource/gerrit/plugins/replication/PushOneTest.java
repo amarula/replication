@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.eclipse.jgit.lib.Ref.Storage.NEW;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -53,6 +54,8 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jgit.errors.NotSupportedException;
 import org.eclipse.jgit.errors.RepositoryNotFoundException;
 import org.eclipse.jgit.errors.TransportException;
@@ -97,6 +100,7 @@ public class PushOneTest {
   private IdGenerator idGeneratorMock;
   private ReplicationStateListeners replicationStateListenersMock;
   private ReplicationMetrics replicationMetricsMock;
+  private LfsUploader lfsUploaderMock;
   private Timer1.Context<String> timerContextMock;
   private ProjectCache projectCacheMock;
   private TransportFactory transportFactoryMock;
@@ -158,6 +162,7 @@ public class PushOneTest {
     setupRemoteConfigMock();
 
     credentialsFactory = mock(CredentialsFactory.class);
+    lfsUploaderMock = mock(LfsUploader.class);
 
     setupFetchConnectionMock();
     setupPushConnectionMock();
@@ -209,6 +214,68 @@ public class PushOneTest {
     pushOne.run();
 
     isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+  }
+
+  @Test
+  public void shouldOpenLfsPushContextWhenLfsReplicationIsEnabled() throws Exception {
+    when(destinationMock.isLfsReplicationEnabled()).thenReturn(true);
+    AtomicReference<LfsPushContext> contextSeen = new AtomicReference<>();
+    when(transportMock.push(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              contextSeen.set(LfsPushContext.current());
+              return new PushResult();
+            });
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of(newLocalRef.getName()));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    assertThat(contextSeen.get()).isNotNull();
+    assertThat(LfsPushContext.current()).isNull();
+  }
+
+  @Test
+  public void shouldUploadAllLfsObjectsOnPushAllEvenWithoutRefChanges() throws Exception {
+    when(destinationMock.isLfsReplicationEnabled()).thenReturn(true);
+    remoteRefs.put(
+        "fooProject",
+        new ObjectIdRef.Unpeeled(NEW, "fooProject", newLocalRef.getObjectId()));
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of(PushOne.ALL_REFS));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<RemoteRefUpdate>> captor = ArgumentCaptor.forClass(List.class);
+    verify(lfsUploaderMock).upload(eq(repositoryMock), captor.capture(), eq(urish), isNull());
+    assertThat(captor.getValue()).hasSize(1);
+    assertThat(captor.getValue().get(0).getNewObjectId()).isEqualTo(newLocalRef.getObjectId());
+    assertThat(captor.getValue().get(0).getExpectedOldObjectId()).isEqualTo(ObjectId.zeroId());
+    verify(transportMock, never()).push(any(), any());
+  }
+
+  @Test
+  public void shouldNotOpenLfsPushContextWhenLfsReplicationIsDisabled() throws Exception {
+    AtomicBoolean pushCalled = new AtomicBoolean();
+    AtomicReference<LfsPushContext> contextSeen = new AtomicReference<>();
+    when(transportMock.push(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              pushCalled.set(true);
+              contextSeen.set(LfsPushContext.current());
+              return new PushResult();
+            });
+    PushOne pushOne = createPushOne(null);
+
+    pushOne.addRefBatch(ImmutableSet.of(PushOne.ALL_REFS));
+    pushOne.run();
+    isCallFinished.await(TEST_PUSH_TIMEOUT_SECS, TimeUnit.SECONDS);
+
+    assertThat(pushCalled.get()).isTrue();
+    assertThat(contextSeen.get()).isNull();
   }
 
   @Test
@@ -421,6 +488,7 @@ public class PushOneTest {
             projectCacheMock,
             createProjectTaskFactoryMock,
             transportFactoryMock,
+            lfsUploaderMock,
             mock(AutoRepairHandler.class),
             projectNameKey,
             urish);

@@ -14,7 +14,6 @@
 
 package com.googlesource.gerrit.plugins.replication;
 
-import com.google.common.util.concurrent.Atomics;
 import com.google.gerrit.extensions.events.LifecycleListener;
 import com.google.gerrit.extensions.systemstatus.ServerInformation;
 import com.google.inject.Inject;
@@ -43,7 +42,7 @@ public class OnStartStop implements LifecycleListener {
     this.pushAll = pushAll;
     this.config = config;
     this.eventDispatcher = eventDispatcher;
-    this.pushAllFuture = Atomics.newReference();
+    this.pushAllFuture = new AtomicReference<>();
   }
 
   @Override

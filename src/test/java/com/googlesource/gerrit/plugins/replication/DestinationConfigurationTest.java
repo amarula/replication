@@ -222,4 +222,19 @@ public class DestinationConfigurationTest {
     assertThat(objectUnderTest.getUrlDistributionStrategy())
         .isEqualTo(UrlDistributionStrategy.PROJECT_SHARDED);
   }
+
+  @Test
+  public void shouldDefaultReplicateLfsToFalse() {
+    assertThat(objectUnderTest.replicateLfs()).isFalse();
+  }
+
+  @Test
+  public void shouldEnableReplicateLfsWhenConfigured() {
+    // given
+    when(cfgMock.getBoolean("remote", REMOTE, "replicateLfs", false)).thenReturn(true);
+    objectUnderTest = new DestinationConfiguration(remoteConfigMock, cfgMock);
+
+    // when / then
+    assertThat(objectUnderTest.replicateLfs()).isTrue();
+  }
 }

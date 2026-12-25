@@ -62,6 +62,7 @@ public class GerritRestApi implements AdminApi {
   }
 
   @Override
+  @SuppressWarnings("removal")
   public boolean createProject(Project.NameKey project, String head) {
     repLog.atInfo().log("Creating project %s on %s", project, uri);
     String url = String.format("%s/a/projects/%s", toHttpUri(uri), Url.encode(project.get()));

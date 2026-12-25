@@ -41,6 +41,7 @@ public class GerritSshApi implements AdminApi {
   }
 
   @Override
+  @SuppressWarnings("removal")
   public boolean createProject(Project.NameKey projectName, String head) {
     OutputStream errStream = sshHelper.newErrorBufferStream();
     String cmd = "gerrit create-project --branch " + head + " " + projectName.get();

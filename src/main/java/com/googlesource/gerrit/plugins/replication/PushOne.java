@@ -81,6 +81,7 @@ import org.eclipse.jgit.lib.NullProgressMonitor;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.transport.CredentialsProvider;
 import org.eclipse.jgit.transport.FetchConnection;
 import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
@@ -127,6 +128,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
   private final Project.NameKey projectName;
   private final URIish uri;
   private final Set<ImmutableSet<String>> refBatchesToPush = Sets.newConcurrentHashSet();
+  private List<RemoteRefUpdate> fullPushLfsUpdates = Collections.emptyList();
   private boolean pushAllRefs;
   private boolean isCollision;
   private boolean retrying;
@@ -143,6 +145,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
   private final CreateProjectTask.Factory createProjectFactory;
   private final AtomicBoolean canceledWhileRunning;
   private final TransportFactory transportFactory;
+  private final LfsUploader lfsUploader;
   private final AutoRepairHandler autoRepairHandler;
   private DynamicItem<ReplicationPushFilter> replicationPushFilter;
   private volatile String batchProgress = "";
@@ -162,6 +165,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
       ProjectCache pc,
       CreateProjectTask.Factory cpf,
       TransportFactory tf,
+      LfsUploader lfsUploader,
       AutoRepairHandler autoRepairHandler,
       @Assisted Project.NameKey d,
       @Assisted URIish u) {
@@ -185,6 +189,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     canceledWhileRunning = new AtomicBoolean(false);
     maxRetries = p.getMaxRetries();
     transportFactory = tf;
+    this.lfsUploader = lfsUploader;
     this.autoRepairHandler = autoRepairHandler;
   }
 
@@ -577,9 +582,20 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
       throws IOException, PermissionBackendException {
     tn.applyConfig(config);
     setUploadAndReceivePack(tn);
-    tn.setCredentialsProvider(credentialsFactory.create(config.getName()));
+    CredentialsProvider credentialsProvider = credentialsFactory.create(config.getName());
+    tn.setCredentialsProvider(credentialsProvider);
 
     List<RemoteRefUpdate> todo = generateUpdates(git, tn);
+    boolean replicateLfs = pool.isLfsReplicationEnabled();
+    if (replicateLfs && pushAllRefs) {
+      // Full replication ("push all") also backfills LFS objects for refs that are already
+      // up-to-date on the destination, where JGit will not invoke the pre-push hook.
+      try {
+        lfsUploader.upload(git, fullPushLfsUpdates, uri, credentialsProvider);
+      } catch (IOException e) {
+        throw new TransportException(uri, e.getMessage(), e);
+      }
+    }
     if (todo.isEmpty()) {
       // If we have no commands selected, we have nothing to do.
       // Calling JGit at this point would just redo the work we
@@ -599,7 +615,12 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
           lazy(() -> refUpdatesForLogging(todo.subList(0, replConfig.getMaxRefsToLog()))));
     }
 
-    return pushInBatches(tn, todo);
+    if (!replicateLfs || pushAllRefs) {
+      return pushInBatches(tn, todo);
+    }
+    try (LfsPushContext ignored = LfsPushContext.open(lfsUploader, uri, credentialsProvider)) {
+      return pushInBatches(tn, todo);
+    }
   }
 
   private PushResult pushInBatches(Transport tn, List<RemoteRefUpdate> todo)
@@ -683,6 +704,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
 
   private List<RemoteRefUpdate> generateUpdates(Repository git, Transport tn)
       throws IOException, PermissionBackendException {
+    fullPushLfsUpdates = Collections.emptyList();
     Optional<ProjectState> projectState = projectCache.get(projectName);
     if (!projectState.isPresent()) {
       return Collections.emptyList();
@@ -723,14 +745,21 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
     List<RemoteRefUpdate> remoteUpdatesList =
         pushAllRefs ? doPushAll(git, tn, local) : doPushDelta(git, local);
 
-    return replicationPushFilter == null || replicationPushFilter.get() == null
-        ? remoteUpdatesList
-        : replicationPushFilter.get().filter(projectName.get(), remoteUpdatesList);
+    ReplicationPushFilter filterItem =
+        replicationPushFilter == null ? null : replicationPushFilter.get();
+    if (filterItem != null) {
+      remoteUpdatesList = filterItem.filter(projectName.get(), remoteUpdatesList);
+      if (pushAllRefs) {
+        fullPushLfsUpdates = filterItem.filter(projectName.get(), fullPushLfsUpdates);
+      }
+    }
+    return remoteUpdatesList;
   }
 
   private List<RemoteRefUpdate> doPushAll(Repository git, Transport tn, Map<String, Ref> local)
       throws IOException {
     List<RemoteRefUpdate> cmds = new ArrayList<>();
+    List<RemoteRefUpdate> lfsUpdates = new ArrayList<>();
     boolean noPerms = !pool.isReplicatePermissions();
     Map<String, Ref> remote = listRemote(tn);
     for (Ref src : local.values()) {
@@ -741,6 +770,9 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
 
       RefSpec spec = matchSrc(src.getName());
       if (spec != null) {
+        lfsUpdates.add(
+            new RemoteRefUpdate(
+                git, src, spec.getDestination(), false, null, ObjectId.zeroId()));
         Ref dst = remote.get(spec.getDestination());
         if (dst == null || !src.getObjectId().equals(dst.getObjectId())) {
           // Doesn't exist yet, or isn't the same value, request to push.
@@ -748,6 +780,7 @@ class PushOne implements ProjectRunnable, CanceledWhileRunning, UriUpdates {
         }
       }
     }
+    fullPushLfsUpdates = lfsUpdates;
 
     if (config.isMirror()) {
       for (Ref ref : remote.values()) {

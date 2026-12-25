@@ -46,6 +46,7 @@ public class DestinationConfiguration implements RemoteConfiguration {
   private final boolean replicatePermissions;
   private final boolean replicateProjectDeletions;
   private final boolean replicateHiddenProjects;
+  private final boolean replicateLfs;
   private final String remoteNameStyle;
   private final ImmutableList<String> urls;
   private final ImmutableList<String> projects;
@@ -87,6 +88,7 @@ public class DestinationConfiguration implements RemoteConfiguration {
     replicatePermissions = cfg.getBoolean("remote", name, "replicatePermissions", true);
     replicateProjectDeletions = cfg.getBoolean("remote", name, "replicateProjectDeletions", false);
     replicateHiddenProjects = cfg.getBoolean("remote", name, "replicateHiddenProjects", false);
+    replicateLfs = cfg.getBoolean("remote", name, "replicateLfs", false);
     remoteNameStyle =
         MoreObjects.firstNonNull(cfg.getString("remote", name, "remoteNameStyle"), "slash");
     maxRetries =
@@ -194,6 +196,10 @@ public class DestinationConfiguration implements RemoteConfiguration {
 
   public boolean replicateHiddenProjects() {
     return replicateHiddenProjects;
+  }
+
+  public boolean replicateLfs() {
+    return replicateLfs;
   }
 
   @Override

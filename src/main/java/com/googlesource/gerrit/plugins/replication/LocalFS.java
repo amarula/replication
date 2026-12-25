@@ -36,6 +36,7 @@ public class LocalFS implements AdminApi {
   }
 
   @Override
+  @SuppressWarnings("removal")
   public boolean createProject(Project.NameKey project, String head) {
     return createProject(project, head, false);
   }
