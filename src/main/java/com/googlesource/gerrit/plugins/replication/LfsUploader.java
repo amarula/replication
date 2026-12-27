@@ -30,8 +30,10 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpResponse;
@@ -65,6 +67,19 @@ import org.eclipse.jgit.transport.URIish;
 class LfsUploader {
   private static final int BATCH_SIZE = 100;
   private static final int ERROR_BODY_LIMIT = 500;
+  private static final Set<String> HOP_BY_HOP_HEADERS =
+      Set.of(
+          "connection",
+          "content-length",
+          "host",
+          "keep-alive",
+          "proxy-authenticate",
+          "proxy-authorization",
+          "proxy-connection",
+          "te",
+          "trailer",
+          "transfer-encoding",
+          "upgrade");
   private static final RequestConfig LFS_REQUEST_CONFIG =
       RequestConfig.custom()
           .setConnectTimeout(30_000)
@@ -245,7 +260,8 @@ class LfsUploader {
     HttpPost post = new HttpPost(endpoint.getBatchUri());
     post.setHeader("Accept", LfsProtocol.CONTENT_TYPE);
     post.setHeader("Content-Type", LfsProtocol.CONTENT_TYPE);
-    endpoint.getHeaders().forEach((name, value) -> post.setHeader(name, value));
+    filteredHeaders(endpoint.getHeaders())
+        .forEach((name, value) -> post.setHeader(name, value));
     post.setEntity(
         new StringEntity(
             LfsProtocol.GSON.toJson(request),
@@ -325,9 +341,11 @@ class LfsUploader {
     }
     headers.forEach((name, value) -> put.setHeader(name, value));
 
-    long expectedSize = object.pointer.getSize();
+    long expectedSize = Files.size(object.path);
     try (InputStream in = Files.newInputStream(object.path)) {
       put.setEntity(new InputStreamEntity(in, expectedSize));
+      put.removeHeaders("Transfer-Encoding");
+      put.removeHeaders("Content-Length");
       try (CloseableHttpResponse response = execute(put)) {
         int status = response.getStatusLine().getStatusCode();
         String body = readBody(response);
@@ -379,7 +397,19 @@ class LfsUploader {
     return headers;
   }
 
+  private static Map<String, String> filteredHeaders(Map<String, String> headers) {
+    Map<String, String> filtered = new LinkedHashMap<>();
+    headers.forEach((name, value) -> putHeader(filtered, name, value));
+    return filtered;
+  }
+
   private static void putHeader(Map<String, String> headers, String name, String value) {
+    if (name == null
+        || value == null
+        || name.isEmpty()
+        || HOP_BY_HOP_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+      return;
+    }
     headers.keySet().removeIf(existing -> existing.equalsIgnoreCase(name));
     headers.put(name, value);
   }

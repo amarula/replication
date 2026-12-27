@@ -105,6 +105,39 @@ public class LfsUploaderTest {
   }
 
   @Test
+  public void shouldIgnoreHopByHopActionHeadersOnUpload() throws Exception {
+    byte[] content = "hop by hop headers".getBytes(UTF_8);
+    String oid = sha256(content);
+    Path site = temporaryFolder.newFolder("site").toPath();
+    writeLfsObject(site, oid, content);
+
+    try (FakeLfsServer server = new FakeLfsServer();
+        Git git = newGit()) {
+      ObjectId commit = commitPointer(git, "large.bin", oid, content.length);
+      server.batchResponse =
+          String.format(
+              "{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"%s\",\"size\":%d,"
+                  + "\"actions\":{\"upload\":{\"href\":\"%s\",\"header\":{\"X-Action\":"
+                  + "\"action-secret\",\"Transfer-Encoding\":\"chunked\",\"Content-Length\":"
+                  + "\"1\",\"Connection\":\"keep-alive\",\"Host\":\"invalid.example\"}}}}]}",
+              oid, content.length, server.url("/upload/" + oid));
+      LfsUploader uploader = newUploader(site);
+
+      uploader.upload(
+          git.getRepository(),
+          List.of(update(git, commit, ObjectId.zeroId())),
+          server.repoUri(),
+          new UsernamePasswordCredentialsProvider("alice", "secret"));
+
+      assertThat(server.uploadMethod.get()).isEqualTo("PUT");
+      assertThat(server.uploadBody.get()).isEqualTo(content);
+      assertThat(server.uploadActionHeader.get()).isEqualTo("action-secret");
+      assertThat(server.uploadTransferEncoding.get()).isNotEqualTo("chunked");
+      assertThat(server.uploadContentLength.get()).isEqualTo(String.valueOf(content.length));
+    }
+  }
+
+  @Test
   public void shouldNotUploadObjectAlreadyOnDestination() throws Exception {
     byte[] content = "already there".getBytes(UTF_8);
     String oid = sha256(content);
@@ -350,6 +383,8 @@ public class LfsUploaderTest {
     final AtomicReference<String> uploadMethod = new AtomicReference<>();
     final AtomicReference<String> uploadAuth = new AtomicReference<>();
     final AtomicReference<String> uploadActionHeader = new AtomicReference<>();
+    final AtomicReference<String> uploadTransferEncoding = new AtomicReference<>();
+    final AtomicReference<String> uploadContentLength = new AtomicReference<>();
     final AtomicReference<byte[]> uploadBody = new AtomicReference<>();
     final AtomicReference<String> verifyMethod = new AtomicReference<>();
     final AtomicReference<String> verifyBody = new AtomicReference<>();
@@ -374,6 +409,10 @@ public class LfsUploaderTest {
             uploadMethod.set(exchange.getRequestMethod());
             uploadAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             uploadActionHeader.set(exchange.getRequestHeaders().getFirst("X-Action"));
+            uploadTransferEncoding.set(
+                exchange.getRequestHeaders().getFirst("Transfer-Encoding"));
+            uploadContentLength.set(
+                exchange.getRequestHeaders().getFirst("Content-Length"));
             uploadBody.set(exchange.getRequestBody().readAllBytes());
             uploadCount.incrementAndGet();
             send(exchange, 200, "");
